@@ -15,6 +15,12 @@ from utils.utils import MetricRecorder, calculate_pro_metric, convert_to_anomaly
 
 log_theta = torch.nn.LogSigmoid()
 
+def dice_score(pred_bin: np.ndarray, gt_bin: np.ndarray, eps: float = 1e-6) -> float:
+    # pred_bin, gt_bin: (H, W) booleans / {0,1}
+    inter = (pred_bin & gt_bin).sum()
+    return (2.0 * inter + eps) / (pred_bin.sum() + gt_bin.sum() + eps)
+
+
 
 def train_meta_epoch(args, epoch, data_loader, encoder, decoders, optimizer):
     N_batch = 4096
@@ -36,7 +42,8 @@ def train_meta_epoch(args, epoch, data_loader, encoder, decoders, optimizer):
             if epoch == 0:
                 image, _, mask, _, _ = data
             else:
-                image, _, mask = data
+                image, _, mask, _, _ = data  # thêm _, _ để bỏ qua name và type
+
             image = image.to(args.device)  
             mask = mask.to(args.device)
             with torch.no_grad():
@@ -131,70 +138,87 @@ def train_meta_epoch(args, epoch, data_loader, encoder, decoders, optimizer):
 
 def validate(args, epoch, data_loader, encoder, decoders):
     print('\nCompute loss and scores on category: {}'.format(args.class_name))
-    
     decoders = [decoder.eval() for decoder in decoders]
     
     image_list, gt_label_list, gt_mask_list, file_names, img_types = [], [], [], [], []
     logps_list = [list() for _ in range(args.feature_levels)]
     total_loss, loss_count = 0.0, 0
+
     with torch.no_grad():
-        for i, (image, label, mask, file_name, img_type) in enumerate(tqdm(data_loader)):
-            # image: (32, 3, 256); label: (32, ); mask: (32, 1, 256, 256)
+        for _, (image, label, mask, file_name, img_type) in enumerate(tqdm(data_loader)):
             if args.vis:
                 image_list.extend(t2np(image))
                 file_names.extend(file_name)
                 img_types.extend(img_type)
             gt_label_list.extend(t2np(label))
             gt_mask_list.extend(t2np(mask))
-            
-            image = image.to(args.device) # single scale
-            features = encoder(image)  # BxCxHxW
+
+            image = image.to(args.device)
+            features = encoder(image)
             for l in range(args.feature_levels):
-                e = features[l]  # BxCxHxW
+                e = features[l]
                 bs, dim, h, w = e.size()
                 e = e.permute(0, 2, 3, 1).reshape(-1, dim)
-               
-                # (bs, 128, h, w)
-                pos_embed = positionalencoding2d(args.pos_embed_dim, h, w).to(args.device).unsqueeze(0).repeat(bs, 1, 1, 1)
+                pos_embed = positionalencoding2d(args.pos_embed_dim, h, w).to(args.device)
+                pos_embed = pos_embed.unsqueeze(0).repeat(bs, 1, 1, 1)
                 pos_embed = pos_embed.permute(0, 2, 3, 1).reshape(-1, args.pos_embed_dim)
                 decoder = decoders[l]
 
                 if args.flow_arch == 'flow_model':
-                    z, log_jac_det = decoder(e)  
+                    z, log_jac_det = decoder(e)
                 else:
-                    z, log_jac_det = decoder(e, [pos_embed, ])
+                    z, log_jac_det = decoder(e, [pos_embed,])
 
-                logps = get_logp(dim, z, log_jac_det)  
-                logps = logps / dim  
-                loss = -log_theta(logps).mean() 
+                logps = get_logp(dim, z, log_jac_det) / dim
+                loss = -log_theta(logps).mean()
                 total_loss += loss.item()
                 loss_count += 1
                 logps_list[l].append(logps.reshape(bs, h, w))
-    
-    mean_loss = total_loss / loss_count
-    print('Epoch: {:d} \t test_loss: {:.4f}'.format(epoch, mean_loss))
-    
+
+    mean_loss = total_loss / max(loss_count, 1)
+    print(f"Epoch: {epoch} \t test_loss: {mean_loss:.4f}")
+
     scores = convert_to_anomaly_scores(args, logps_list)
-    # calculate detection AUROC
-    img_scores = np.max(scores, axis=(1, 2))
-    gt_label = np.asarray(gt_label_list, dtype=np.bool)
+    print(f"[Debug] scores global: min={scores.min():.6f}, max={scores.max():.6f}")
+    img_scores = np.max(scores, axis=(1,2))
+    # img_scores = n
+    # p.percentile(scores, 99.5, axis=(1,2))
+
+    print(f"[Debug] img_scores range: ({img_scores.min():.6f}, {img_scores.max():.6f})")
+    gt_label = np.asarray(gt_label_list, dtype=bool)
+    gt_mask = np.squeeze(np.asarray(gt_mask_list, dtype=bool), axis=1)
+
     img_auc = roc_auc_score(gt_label, img_scores)
-    # calculate segmentation AUROC
-    gt_mask = np.squeeze(np.asarray(gt_mask_list, dtype=np.bool), axis=1)
     pix_auc = roc_auc_score(gt_mask.flatten(), scores.flatten())
-    #pix_auc = -1
-    pix_pro = -1
-    if args.pro:
-        pix_pro = calculate_pro_metric(scores, gt_mask)
-    
-    if args.vis and epoch == args.meta_epochs - 1:
-        img_threshold, pix_threshold = evaluate_thresholds(gt_label, gt_mask, img_scores, scores)
-        save_dir = os.path.join(args.output_dir, args.exp_name, 'vis_results', args.class_name)
-        os.makedirs(save_dir, exist_ok=True)
-        plot_visualizing_results(image_list, scores, img_scores, gt_mask_list, pix_threshold, 
-                                 img_threshold, save_dir, file_names, img_types)
+    pix_pro = calculate_pro_metric(scores, gt_mask) if args.pro else -1
+
+    img_th, pix_th = evaluate_thresholds(gt_label, gt_mask, img_scores, scores)
+    print(f"[Debug] img_threshold={img_th:.4f}, img_scores range=({img_scores.min():.4f}, {img_scores.max():.4f})")
+
+
+    pred_img = (img_scores >= img_th)
+    img_acc = (pred_img == gt_label).mean()
+    pred_pix = (scores >= pix_th)
+    mean_dice = np.mean([dice_score(pred_pix[i], gt_mask[i]) for i in range(pred_pix.shape[0])])
+
+    print(f"IMG_AUC={img_auc:.4f}  PIX_AUC={pix_auc:.4f}  AUPRO={pix_pro:.4f}  "
+          f"ACC={img_acc:.4f}  DICE={mean_dice:.4f}")
+
+    # --- Evaluate ACC/DICE across thresholds ---
+    thresholds = np.arange(0.1, 1.0, 0.1)
+    acc_per_t, dice_per_t = [], []
+    for th in thresholds:
+        acc = ((img_scores >= th) == gt_label).mean()
+        acc_per_t.append(acc)
+        pred_pix = (scores >= th)
+        dices = [dice_score(pred_pix[i], gt_mask[i]) for i in range(pred_pix.shape[0])]
+        dice_per_t.append(np.mean(dices))
+    print("\n🔎 ACC & Dice by threshold:")
+    for t, a, d in zip(thresholds, acc_per_t, dice_per_t):
+        print(f"  TH={t:.1f} → ACC={a:.4f}, DICE={d:.4f}")
 
     return img_auc, pix_auc, pix_pro
+
 
 
 def train(args):

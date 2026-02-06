@@ -106,7 +106,7 @@ def calculate_pro_metric(scores, gt_mask):
     pros_std = []
     threds = []
     fprs = []
-    binary_score_maps = np.zeros_like(scores, dtype=np.bool)
+    binary_score_maps = np.zeros_like(scores, dtype=bool)
     for step in range(max_step):
         thred = max_th - step * delta
         # segmentation
@@ -179,25 +179,51 @@ def evaluate_thresholds(gt_label, gt_mask, img_scores, scores):
     return image_threshold, pixel_threshold
 
 
+# def convert_to_anomaly_scores(args, logps_list):
+#     normal_map = [list() for _ in range(args.feature_levels)]
+#     for l in range(args.feature_levels):
+#         logps = torch.cat(logps_list[l], dim=0)  
+#         logps-= torch.max(logps) # normalize log-likelihoods to (-Inf:0] by subtracting a constant
+#         probs = torch.exp(logps) # convert to probs in range [0:1]
+#         # upsample
+#         normal_map[l] = F.interpolate(probs.unsqueeze(1),
+#             size=args.img_size, mode='bilinear', align_corners=True).squeeze().cpu().numpy()
+    
+#     # score aggregation
+#     scores = np.zeros_like(normal_map[0])
+#     for l in range(args.feature_levels):
+#         scores += normal_map[l]
+
+#     # normality score to anomaly score
+#     scores = scores.max() - scores 
+
+#     return scores
+
 def convert_to_anomaly_scores(args, logps_list):
     normal_map = [list() for _ in range(args.feature_levels)]
     for l in range(args.feature_levels):
-        logps = torch.cat(logps_list[l], dim=0)  
-        logps-= torch.max(logps) # normalize log-likelihoods to (-Inf:0] by subtracting a constant
-        probs = torch.exp(logps) # convert to probs in range [0:1]
-        # upsample
-        normal_map[l] = F.interpolate(probs.unsqueeze(1),
-            size=args.img_size, mode='bilinear', align_corners=True).squeeze().cpu().numpy()
-    
-    # score aggregation
+        logps = torch.cat(logps_list[l], dim=0)
+        logps -= torch.max(logps)
+        probs = torch.exp(logps)
+        normal_map[l] = F.interpolate(
+            probs.unsqueeze(1),
+            size=args.img_size, mode='bilinear', align_corners=True
+        ).squeeze().cpu().numpy()
+
+    # Cộng multi-level
     scores = np.zeros_like(normal_map[0])
     for l in range(args.feature_levels):
         scores += normal_map[l]
 
-    # normality score to anomaly score
-    scores = scores.max() - scores 
+    # Đảo lại: normality → anomaly
+    scores = scores.max() - scores
+
+    # 🔧 Normalize toàn cục về [0, 1]
+    s_min, s_max = scores.min(), scores.max()
+    scores = (scores - s_min) / (s_max - s_min + 1e-8)
 
     return scores
+
 
 
 def count_paprameters(model):

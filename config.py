@@ -10,8 +10,7 @@ def parse_args():
                         help='GPU device number')
     
     # dataset and dataloader hyperparameters
-    parser.add_argument('--dataset', default='mvtec', type=str, metavar='D',
-                        help='dataset name: mvtec/btad (default: mvtec)')
+    parser.add_argument('--dataset', type=str, default='mvtec', choices=['mvtec','btad','brain_ad'])
     parser.add_argument('--data_path', default='', type=str)
     parser.add_argument('--class_name', default='none', type=str, metavar='C',
                         help='class name for MVTecAD (default: none)')
@@ -77,6 +76,9 @@ def parse_args():
                         help='number of meta epochs to train (default: 25)')
     parser.add_argument('--sub_epochs', type=int, default=8, metavar='N',
                         help='number of sub epochs to train (default: 8)')
+    parser.add_argument('--full_shot', action='store_true',
+                    help='If set, use all anomaly images in train for training (full-shot mode)')
+
 
     # saving hyperparamters
     parser.add_argument('--output_dir', default='output', type=str, metavar='C',

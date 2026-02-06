@@ -2,6 +2,8 @@ import torch
 from .mvtec import MVTEC_CLASS_NAMES, MVTecDataset, MVTecFSCopyPasteDataset, MVTecFSDataset, MVTecPseudoDataset, MVTecAnomalyDataset
 from .btad import BTAD_CLASS_NAMES, BTADDataset, BTADFSDataset, BTADFSCopyPasteDataset
 from .utils import BalancedBatchSampler
+from .ad_dataset import BrainADDataset, BrainADFewShotDataset, BrainADNormalOnlyDataset
+
 
 __all__ = ['MVTEC_CLASS_NAMES',
            'MVTecDataset',
@@ -61,6 +63,20 @@ def create_fas_data_loader(args):
             test_dataset  = BTADDataset(args, is_train=False, excluded_images=train_dataset.a_imgs)
         else:
             test_dataset  = BTADDataset(args, is_train=False)
+    elif args.dataset == 'brain_ad':
+        # 🧠 Brain_AD dataset
+        normal_dataset = BrainADNormalOnlyDataset(args, is_train=True)
+
+        # few-shot / full-shot
+        train_dataset = BrainADFewShotDataset(args, is_train=True)
+
+        # test: toàn bộ valid set
+        test_dataset = BrainADDataset(args, is_train=False)
+
+        # log chế độ để dễ debug
+        mode = "FULL-SHOT" if getattr(args, "full_shot", False) else f"FEW-SHOT ({getattr(args, 'num_anomalies', 'all')})"
+        print(f"🧠 Using {mode} mode for Brain_AD dataset")
+
     else:
         raise NotImplementedError('{} is not supported dataset!'.format(args.dataset))
     # dataloader

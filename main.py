@@ -50,8 +50,11 @@ def main():
             CLASS_NAMES = MVTEC_CLASS_NAMES 
         elif args.dataset == 'btad':
             CLASS_NAMES = BTAD_CLASS_NAMES 
+        else:
+            CLASS_NAMES = [args.dataset]  # ✅ thêm dòng này
     else:
         CLASS_NAMES = [args.class_name]
+
     for class_name in CLASS_NAMES:
         args.class_name = class_name
         img_auc, pix_auc, pix_pro = main_single(args)
